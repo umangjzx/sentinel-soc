@@ -179,7 +179,7 @@ sentinel init                      # generate telemetry + alerts + runbooks
 sentinel alerts
 sentinel investigate ALR-0009      # offline analyst, no key needed
 sentinel eval --offline
-sentinel init --scale 3 --extended --sigma rules/sigma   # 48 randomised alerts + imported Sigma rules
+sentinel init --scale 3 --extended --sigma rules/sigma   # 48 randomised alerts (about 60 once the bundled Sigma rules add theirs); this overwrites the existing lake
 sentinel eval --offline --workers 4 --repeat 3 --tag demo
 sentinel ingest my_sysmon.jsonl --format sysmon --sigma rules/sigma   # your own telemetry (no ground truth)
 sentinel serve                     # dashboard at http://127.0.0.1:8000
