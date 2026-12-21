@@ -1,0 +1,11 @@
+services:
+  sentinel:
+    build: .
+    ports: ["8000:8000"]
+    environment:
+      SENTINEL_OFFLINE: "1"            # set to 0 and add LLM_* to use a real model
+      SENTINEL_API_TOKEN: "${SENTINEL_API_TOKEN:-}"   # require a bearer token for POST /api/*
+      LLM_PROVIDER: "${LLM_PROVIDER:-openai}"
+      LLM_API_KEY: "${LLM_API_KEY:-}"
+      LLM_MODEL: "${LLM_MODEL:-gpt-4.1-mini}"
+    restart: unless-stopped
