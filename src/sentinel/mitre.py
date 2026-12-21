@@ -9,7 +9,8 @@ TECHNIQUES = {
     "T1490": ("Inhibit System Recovery", "Impact"), "T1486": ("Data Encrypted for Impact", "Impact"),
     "T1567": ("Exfiltration Over Web Service", "Exfiltration"), "T1048": ("Exfiltration Over Alternative Protocol", "Exfiltration"),
     "T1039": ("Data from Network Shared Drive", "Collection"), "T1003.001": ("LSASS Memory", "Credential Access"),
-    "T1562": ("Impair Defenses", "Defense Evasion"), "T1046": ("Network Service Discovery", "Discovery"),
+    "T1562": ("Impair Defenses", "Defense Evasion"), "T1105": ("Ingress Tool Transfer", "Command and Control"),
+    "T1053.005": ("Scheduled Task", "Persistence"), "T1021.001": ("Remote Desktop Protocol", "Lateral Movement"), "T1046": ("Network Service Discovery", "Discovery"),
 }
 
 

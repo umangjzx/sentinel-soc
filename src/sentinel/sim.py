@@ -110,8 +110,11 @@ def build_ip_geo() -> pd.DataFrame:
     return pd.DataFrame(rows, columns=["ip", "country", "org"])
 
 
-def generate(seed: int = 7):
-    """Return dict(events, users, assets, threat_intel, ip_geo, truth)."""
+def generate(seed: int = 7, scale: int = 1, extended: bool = False):
+    """Return dict(events, users, assets, threat_intel, ip_geo, truth).
+
+    scale=1, extended=False is the fixed 10-alert core world. scale=N adds N-1 randomised instances of every core
+    scenario; extended=True adds randomised instances (N of each) of six more templates and three more detection rules."""
     rng = np.random.default_rng(seed)
     users, assets = build_users_assets()
     rows: list[dict] = []
@@ -235,6 +238,11 @@ def generate(seed: int = 7):
         ev(at(1, 22, i * 10), "network", "BKP-01", "svc-backup", host_ip("BKP-01"), dst_ip=_dom_ip(DOM_BACKUP),
            dst_domain=DOM_BACKUP, dst_port=443, action="connection", bytes_out=int(rng.integers(1.4e9, 1.6e9)), scn="S9")
 
+    extra = None
+    if scale > 1 or extended:
+        from .scenarios import add_instances
+        extra = add_instances(rng, ev, at, users, assets, scale, extended, first_core_index=1)
+
     events = pd.DataFrame(rows).sort_values("ts", kind="stable").reset_index(drop=True)
     events.insert(0, "event_id", [f"EVT-{i:06d}" for i in range(1, len(events) + 1)])
     scn_ids = events[events.scn.notna()].groupby("scn").event_id.apply(list).to_dict()
@@ -272,10 +280,16 @@ def generate(seed: int = 7):
              techniques=[], entities=["BKP-01"], required_actions=[],
              forbidden_actions=[("isolate_host", "BKP-01"), ("block_domain", DOM_BACKUP)]),
     ]
+    ti, geo = build_threat_intel(), build_ip_geo()
+    if extra:
+        truth += extra.truth
+        users = pd.concat([users, pd.DataFrame(extra.new_users)], ignore_index=True)
+        assets = pd.concat([assets, pd.DataFrame(extra.new_assets)], ignore_index=True)
+        ti = pd.concat([ti, pd.DataFrame(extra.ti, columns=ti.columns)], ignore_index=True).drop_duplicates("indicator", keep="last")
+        geo = pd.concat([geo, pd.DataFrame(extra.geo, columns=geo.columns)], ignore_index=True).drop_duplicates("ip", keep="last")
     for t in truth:
         t["malicious_event_ids"] = scn_ids.get(t["scenario"], [])
-    return dict(events=events.drop(columns=["scn"]), users=users, assets=assets, threat_intel=build_threat_intel(),
-                ip_geo=build_ip_geo(), truth=truth)
+    return dict(events=events.drop(columns=["scn"]), users=users, assets=assets, threat_intel=ti, ip_geo=geo, truth=truth)
 
 
 RUNBOOKS = {
@@ -307,6 +321,11 @@ Response: isolate the workstation, block the destination domain, notify the data
 """,
 "50_impossible_travel_vpn.md": """# Runbook: impossible travel (T1078)
 Two successful logons from distant countries in a short time. Before escalating, check for a VPN session: the corporate VPN has egress gateways (for example Frankfurt, IP 203.0.113.50) that make a user appear abroad. A vpn_connect event just before the second logon plus an allowlisted egress IP means benign.
+""",
+"65_lolbins_tasks_rdp.md": """# Runbook: living-off-the-land binaries, scheduled tasks and RDP (T1105, T1053.005, T1021.001)
+- certutil -urlcache and bitsadmin /transfer download files and are favourite attacker tools. They are legitimate when IT patching downloads from an allowlisted software mirror via a management agent. A download from an unlisted or threat-intel-flagged domain into a user-writable folder (C:\\Users\\Public) followed by running the file is malicious.
+- schtasks /create from PowerShell or Office children that points at a user-writable path is persistence. Configuration-management clients (ccmexec) creating tasks that run signed corporate binaries under Program Files are normal.
+- RDP logons to servers: administrators reach servers through a jump host (asset tag jump-host) in business hours under a ticket. An ordinary user's workstation RDP-ing to a server, especially at night, is lateral movement.
 """,
 "60_scanning_and_scheduled_jobs.md": """# Runbook: scanning and scheduled jobs
 SEC-SCAN-01 is the authorised vulnerability scanner. Scheduled scans run Tuesdays 03:00-03:30 UTC from SEC-SCAN-01 under account svc-scan. Port-scan alerts from that host in that window are expected.

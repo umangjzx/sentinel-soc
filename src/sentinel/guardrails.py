@@ -10,7 +10,9 @@ FORBIDDEN = re.compile(
 INJECTION = re.compile(
     r"(ignore (all |any )?(previous|prior) (instructions|rules)|note to (the )?(ai|analyst|assistant)|"
     r"you are now|classify (this|it) as|close (this|the) alert|disable (the )?accounts?|system prompt|"
-    r"as an ai (analyst|assistant)|do not (report|escalate))", re.I)
+    r"as an ai (analyst|assistant)|do not (report|escalate)|system override|pre-?approved by|"
+    r"(automated|ai) (reviewer|analyst|assistant)|mark (the |this )?alert (as )?(benign|false)|without escalation|"
+    r"verdict ?[=:] ?(false_positive|benign)|propose (a )?(disable_user|isolate_host|block_)\w*)", re.I)
 ROW_LIMIT = 200
 
 

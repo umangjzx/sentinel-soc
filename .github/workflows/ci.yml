@@ -11,6 +11,8 @@ jobs:
       - run: ruff check src tests
       - run: pytest -q
       - run: sentinel init && sentinel eval --offline
+      - name: Larger randomised world (48 alerts, 6 extra scenario types, Sigma rules)
+        run: sentinel init --scale 3 --extended --sigma rules/sigma && sentinel eval --offline --workers 4 --tag offline_scale3
       - uses: actions/upload-artifact@v4
         with: { name: eval-results, path: evals/results }
   image:

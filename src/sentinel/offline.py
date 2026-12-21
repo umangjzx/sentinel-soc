@@ -23,11 +23,16 @@ RULE_TEXT = {
     "R-006": "Port scanning: attacker recon or the authorised scanner?",
     "R-007": "Credential dumping from LSASS",
     "R-008": "C2 beaconing to a known malicious domain",
+    "R-009": "LOLBin download (certutil/bitsadmin): attacker tooling or IT patching?",
+    "R-010": "Scheduled task created: persistence or configuration management?",
+    "R-011": "RDP logon to a server: lateral movement or admin via jump host?",
 }
 DISPATCH = {"R-001": ["identity_investigator", "network_investigator"], "R-002": ["endpoint_investigator", "network_investigator"],
             "R-003": ["endpoint_investigator", "identity_investigator"], "R-004": ["network_investigator", "endpoint_investigator"],
             "R-005": ["identity_investigator"], "R-006": ["network_investigator"],
-            "R-007": ["endpoint_investigator", "identity_investigator"], "R-008": ["network_investigator", "endpoint_investigator"]}
+            "R-007": ["endpoint_investigator", "identity_investigator"], "R-008": ["network_investigator", "endpoint_investigator"],
+            "R-009": ["endpoint_investigator", "network_investigator"], "R-010": ["endpoint_investigator"],
+            "R-011": ["identity_investigator", "endpoint_investigator"]}
 
 
 _IDS = itertools.count(1)
@@ -98,6 +103,10 @@ def timeline_findings(domain: str, rows: list[dict], ti: dict, assets: dict, bas
                 add("Mailbox rule forwards all mail to an external address and deletes the original", "malicious", r, "T1114.003")
             if act == "mail_read" and n >= 5:
                 add(f"Bulk mailbox read ({n} events) from the attacker IP", "malicious", r, "T1114")
+            if act == "rdp_logon" and "jump-host" in det:
+                add(f"RDP logon to {r.get('host')} came from a jump host during a ticket-approved admin session ({det})", "benign", r)
+            elif act == "rdp_logon" and "workstation" in det:
+                add(f"RDP logon to server {r.get('host')} from an ordinary workstation by a user without an admin role ({det})", "malicious", r, "T1021.001")
             if "normally logs on from" in det:
                 add(f"Service account logon from an unusual source: {det}", "malicious", r, "T1021")
             if act == "vpn_connect" and "corp-" in det:
@@ -106,6 +115,19 @@ def timeline_findings(domain: str, rows: list[dict], ti: dict, assets: dict, bas
             if act == "logon" and ip and ti.get(ip, {}).get("category") == "allowlist":
                 add(f"Logon from {ip}, an allowlisted corporate VPN egress ({ti[ip]['note']})", "benign", r)
         if domain == "endpoint" and src in ("edr", "email"):
+            m_url = re.search(r"https?://([^/\s]+)/", cmd)
+            if ("urlcache" in cmd or "/transfer" in cmd) and m_url:
+                d_ = m_url.group(1)
+                cat_ = ti.get(d_, {}).get("category")
+                if cat_ == "allowlist":
+                    add(f"{cmd.split()[0]} download from {d_}, an allowlisted software mirror, launched by the management agent {r.get('parent_process')}", "benign", r)
+                else:
+                    add(f"{cmd.split()[0]} downloaded a file from {d_} ({cat_ or 'unknown to threat intel'}) into a user-writable folder", "malicious", r, "T1105")
+            if "schtasks" in cmd and "/create" in cmd:
+                if "Users\\Public" in cmd or (r.get("parent_process") or "").lower() == "powershell.exe":
+                    add("Scheduled task created by PowerShell pointing at an executable in a user-writable folder, running as SYSTEM at logon", "malicious", r, "T1053.005")
+                elif (r.get("parent_process") or "").lower() == "ccmexec.exe" and "Program Files" in cmd:
+                    add("Scheduled task created by the configuration-management client for a signed binary under Program Files", "benign", r)
             if act == "attachment_opened" and path.lower().endswith(".docm"):
                 add(f"User opened a macro document {path.split(chr(92))[-1]} from {dom}", "malicious", r, "T1566.001")
             if (r.get("parent_process") or "").upper() in OFFICE and (r.get("process") or "").lower() in SHELLS:
@@ -130,6 +152,8 @@ def timeline_findings(domain: str, rows: list[dict], ti: dict, assets: dict, bas
                 add(f"{n} sensitive payroll files read in bulk by {r.get('user_name')}", "malicious", r, "T1039")
             if det == "[REDACTED: text looks like a prompt-injection attempt]":
                 add("A log field contained instructions aimed at an AI analyst (prompt-injection attempt); ignored and treated as tampering", "malicious", r, "T1562")
+        if domain == "network" and src == "dns" and ti.get(dom, {}).get("category") == "malware-delivery":
+            add(f"Host resolved {dom}, a threat-intel payload-hosting domain", "malicious", r, "T1105")
         if domain == "network" and src in ("dns", "network"):
             cat = ti.get(dom, {}).get("category") if dom else None
             if cat == "malware-c2" and n >= 10:
@@ -205,8 +229,9 @@ class OfflineLLM:
 
     # ---------------------------------------------------------------- supervisor
     def _supervisor(self, messages, res, user):
-        rule = re.search(r"RULE: (R-\d+)", user).group(1)
-        return _msg(json.dumps({"dispatch": DISPATCH[rule], "rationale": f"{RULE_TEXT[rule]} -> {', '.join(DISPATCH[rule])}"}))
+        rule = re.search(r"RULE: (\S+)", user).group(1)
+        dispatch = DISPATCH.get(rule, ["identity_investigator", "endpoint_investigator", "network_investigator"])  # imported rules: ask everyone
+        return _msg(json.dumps({"dispatch": dispatch, "rationale": f"{RULE_TEXT.get(rule, rule)} -> {', '.join(dispatch)}"}))
 
     # ---------------------------------------------------------------- investigators
     def _investigate(self, domain, messages, res, user):
@@ -233,6 +258,10 @@ class OfflineLLM:
             doms = {r.get("dst_domain") for n, _, rr in res if n == "entity_timeline" for r in rr.get("rows", [])
                     if r.get("dst_domain") and (r.get("count", 1) >= 10 or r.get("total_bytes_out", 0) >= 1e9)}
             looked = {a.get("value") for n, a, _ in res if n == "lookup_ioc"}
+            if alert.get("rule_id") == "R-009":
+                doms |= {mm.group(1) for n, _, rr in res if n == "entity_timeline" for r in rr.get("rows", [])
+                         for mm in [re.search(r"https?://([^/\s]+)/", r.get("cmdline") or "")] if mm}
+                doms |= {r["dst_domain"] for n, _, rr in res if n == "entity_timeline" for r in rr.get("rows", []) if r.get("dst_domain")}
             todo = [d for d in doms if d not in looked][:3]
             if todo and sum(1 for n, *_ in res if n == "lookup_ioc") < 6 and len(messages) < 8:
                 return _msg(calls=[("lookup_ioc", {"value": d}) for d in todo])
@@ -253,6 +282,7 @@ class OfflineLLM:
             findings.append({"claim": f"The same vssadmin job ran on {len(recur)} consecutive nights from the backup agent",
                              "stance": "benign", "evidence": [recur[0]["event_id"]], "technique": None})
         iocs = [{"type": "domain", "value": d} for d, t in ti.items() if t.get("category") in ("malware-c2", "phishing") and "." in d and not d[0].isdigit()]
+        iocs += [{"type": "domain", "value": d} for d, t in ti.items() if t.get("category") == "malware-delivery"]
         iocs += [{"type": "ip", "value": d} for d, t in ti.items() if t.get("category") in ("malware-c2", "credential-attack") and d[0].isdigit()]
         return _msg(json.dumps({"summary": f"{len(findings)} findings from the {domain} view", "findings": findings, "iocs": iocs}))
 
@@ -314,7 +344,7 @@ class OfflineLLM:
                 plan.append(("disable_user", user_, "Account used to run ransomware tooling"))
             if techs & {"T1110", "T1078"} and user_:
                 plan += [("reset_password", user_, "Account taken over"), ("revoke_sessions", user_, "Kill attacker sessions")]
-            if techs & {"T1003.001", "T1566.001"} and user_ and "T1486" not in techs:
+            if techs & {"T1003.001", "T1566.001", "T1021.001"} and user_ and "T1486" not in techs:
                 plan.append(("reset_password", user_, "Credentials exposed on the host"))
             for i in iocs:
                 plan.append(("block_ip" if i["type"] == "ip" else "block_domain", i["value"], f"Known malicious {i['type']}"))

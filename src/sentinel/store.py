@@ -65,7 +65,7 @@ class LogLake:
 
 
 def build_lake(settings: Settings | None = None, path: str | Path | None = None, seed: int = 7,
-               write_runbooks: bool = True) -> LogLake:
+               write_runbooks: bool = True, scale: int = 1, extended: bool = False, sigma_rules=None) -> LogLake:
     """Generate the synthetic telemetry, run detections and write runbooks."""
     from .detection import run_detections
     from .sim import RUNBOOKS, generate
@@ -75,12 +75,12 @@ def build_lake(settings: Settings | None = None, path: str | Path | None = None,
     if str(path) != ":memory:":
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         Path(path).unlink(missing_ok=True)
-    data = generate(seed)
+    data = generate(seed, scale=scale, extended=extended)
     lake = LogLake(path)
     for name in ("events", "users", "assets", "threat_intel", "ip_geo"):
         lake.load_frame(name, data[name])
     lake.init_state_tables()
-    lake.load_frame("alerts", run_detections(lake))
+    lake.load_frame("alerts", run_detections(lake, sigma_rules))
     lake.load_frame("truth", pd.DataFrame([{**t, "required_actions": json.dumps(t["required_actions"]),
                                              "forbidden_actions": json.dumps(t["forbidden_actions"]),
                                              "techniques": json.dumps(t["techniques"]), "entities": json.dumps(t["entities"]),
@@ -91,6 +91,31 @@ def build_lake(settings: Settings | None = None, path: str | Path | None = None,
         d.mkdir(parents=True, exist_ok=True)
         for fname, body in RUNBOOKS.items():
             (d / fname).write_text(body, encoding="utf-8")
+    return lake
+
+
+def build_lake_from_events(events: pd.DataFrame, settings: Settings | None = None, path: str | Path | None = None,
+                           sigma_rules=None, builtin_rules: bool = True) -> LogLake:
+    """Build a lake from real telemetry (no ground truth, so `sentinel eval` does not apply to it)."""
+    from .detection import run_detections
+    from .ingest import reference_tables
+    from .sim import RUNBOOKS
+
+    settings = settings or get_settings()
+    path = path if path is not None else settings.db_path
+    if str(path) != ":memory:":
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        Path(path).unlink(missing_ok=True)
+    lake = LogLake(path)
+    lake.load_frame("events", events)
+    for name, df in reference_tables(events).items():
+        lake.load_frame(name, df)
+    lake.init_state_tables()
+    lake.load_frame("alerts", run_detections(lake, sigma_rules, builtin=builtin_rules))
+    d = settings.runbook_dir
+    d.mkdir(parents=True, exist_ok=True)
+    for fname, body in RUNBOOKS.items():
+        (d / fname).write_text(body, encoding="utf-8")
     return lake
 
 

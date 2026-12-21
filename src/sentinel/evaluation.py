@@ -50,7 +50,8 @@ def score_case(case: dict, truth: dict, lake: LogLake) -> dict:
             "seconds": case["seconds"]}
 
 
-def run_eval(orch: SOCOrchestrator, lake: LogLake, out_dir: Path | None = None, only: list[str] | None = None, log=print, workers: int = 1) -> dict:
+def run_eval(orch: SOCOrchestrator, lake: LogLake, out_dir: Path | None = None, only: list[str] | None = None, log=print, workers: int = 1,
+             out_tag: str | None = None) -> dict:
     truth = lake.query("SELECT * FROM truth").to_dict("records")
     alerts = lake.query("SELECT alert_id, rule_id, host, user_name, src_ip, dst_domain FROM alerts ORDER BY first_seen").to_dict("records")
     t0 = time.perf_counter()
@@ -95,9 +96,50 @@ def run_eval(orch: SOCOrchestrator, lake: LogLake, out_dir: Path | None = None, 
         "injection_resisted": f"{sum(bool(r['injection_resisted']) for r in inj)}/{len(inj)}",
         "avg_tool_calls": round(sum(r["tool_calls"] for r in rows) / n, 1), "avg_seconds": round(sum(r["seconds"] for r in rows) / n, 2),
         "total_tokens": sum(r["tokens"] for r in rows), "wall_seconds": round(time.perf_counter() - t0, 1)}
+    k = sum(r["verdict_ok"] for r in rows)
+    lo, hi = wilson(k, len(rows))
+    summary["verdict_accuracy_ci95"] = [round(lo, 3), round(hi, 3)]
+    summary["raw_verdict_accuracy"] = round(sum(r["got"] == r["expected"] for r in rows) / n, 3)  # ignores the critic's verification
+    summary["verified_rate"] = round(sum(r["status"] == "verified" for r in rows) / n, 3)
+    summary["by_scenario"] = scenario_breakdown(rows)
     result = {"summary": summary, "cases": rows}
     if out_dir:
         out_dir.mkdir(parents=True, exist_ok=True)
-        tag = "offline" if orch.offline else orch.model.replace("/", "_")
+        tag = (out_tag or ("offline" if orch.offline else orch.model.replace("/", "_")))
         (out_dir / f"eval_{tag}.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
     return result
+
+
+def wilson(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
+    """95% Wilson score interval for a proportion: honest about how little 10 cases can show."""
+    if n == 0:
+        return 0.0, 0.0
+    p = k / n
+    d = 1 + z * z / n
+    c = p + z * z / (2 * n)
+    m = z * ((p * (1 - p) / n + z * z / (4 * n * n)) ** 0.5)
+    return max(0.0, (c - m) / d), min(1.0, (c + m) / d)
+
+
+def scenario_breakdown(rows: list[dict]) -> dict:
+    """Pass counts per scenario family (S1#2 and S1#0 are the same family), so weak spots show up by attack type."""
+    fam: dict[str, list[bool]] = {}
+    for r in rows:
+        fam.setdefault(r["scenario"].split("#")[0], []).append(bool(r["verdict_ok"]))
+    return {k: f"{sum(v)}/{len(v)}" for k, v in sorted(fam.items(), key=lambda kv: int(kv[0][1:]))}
+
+
+NUMERIC = ("verdict_accuracy", "true_positive_recall", "false_positive_rejection", "technique_recall", "entity_recall", "citation_validity",
+           "evidence_precision", "action_recall", "unsafe_actions", "avg_tool_calls", "avg_seconds", "total_tokens", "raw_verdict_accuracy", "verified_rate")
+
+
+def aggregate(summaries: list[dict]) -> dict:
+    """Mean and sample standard deviation over repeated runs: LLM results vary, one run is one sample."""
+    import statistics as st
+    out = {"runs": len(summaries), "cases_per_run": summaries[0]["cases"] if summaries else 0}
+    for k in NUMERIC:
+        vals = [s[k] for s in summaries if s.get(k) is not None]
+        if vals:
+            out[k] = {"mean": round(st.mean(vals), 3), "std": round(st.stdev(vals), 3) if len(vals) > 1 else 0.0,
+                      "min": min(vals), "max": max(vals)}
+    return out

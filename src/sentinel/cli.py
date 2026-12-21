@@ -16,10 +16,31 @@ def _orch(args, lake, settings):
     return SOCOrchestrator(lake, settings)
 
 
+def _sigma(directory):
+    if not directory:
+        return None
+    from .sigma import load_rules
+
+    rules, skipped = load_rules(directory)
+    print(f"Sigma: {len(rules)} rules imported, {len(skipped)} skipped")
+    for f, why in skipped:
+        print(f"  skipped {f}: {why}")
+    return rules
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="sentinel", description="Multi-agent AI SOC analyst")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("init", help="generate telemetry, run detections, write runbooks")
+    p = sub.add_parser("init", help="generate telemetry, run detections, write runbooks")
+    p.add_argument("--scale", type=int, default=1, help="randomised instances per scenario (1 = fixed 10-alert core world)")
+    p.add_argument("--extended", action="store_true", help="add six more scenario templates and three more detection rules")
+    p.add_argument("--seed", type=int, default=7)
+    p.add_argument("--sigma", default=None, help="directory of Sigma rules to import as extra detections")
+    p = sub.add_parser("ingest", help="load real telemetry (Sysmon JSONL or CSV) instead of the synthetic world")
+    p.add_argument("file")
+    p.add_argument("--format", choices=["sysmon", "csv"], default="sysmon")
+    p.add_argument("--sigma", default=None, help="directory of Sigma rules to import as extra detections")
+    p.add_argument("--sigma-only", action="store_true", help="skip the built-in rules and use only the Sigma rules")
     sub.add_parser("alerts", help="list alerts")
     p = sub.add_parser("investigate", help="run the agent graph on one alert")
     p.add_argument("alert_id")
@@ -29,6 +50,8 @@ def main(argv=None) -> int:
     p.add_argument("--offline", action="store_true")
     p.add_argument("--only", nargs="*")
     p.add_argument("--workers", type=int, default=1, help="parallel investigations (LLM latency dominates)")
+    p.add_argument("--repeat", type=int, default=1, help="run the whole eval N times and report mean/std (LLMs are not deterministic)")
+    p.add_argument("--tag", default=None, help="result file tag, eval_<tag>.json")
     p = sub.add_parser("serve", help="API + dashboard")
     p.add_argument("--port", type=int, default=8000)
     p.add_argument("--host", default="127.0.0.1")
@@ -38,10 +61,19 @@ def main(argv=None) -> int:
     from .store import build_lake, open_lake
 
     if args.cmd == "init":
-        lake = build_lake(settings)
+        lake = build_lake(settings, seed=args.seed, scale=args.scale, extended=args.extended, sigma_rules=_sigma(args.sigma))
         n = lake.query("SELECT COUNT(*) n FROM events").iloc[0].n
         a = lake.query("SELECT COUNT(*) n FROM alerts").iloc[0].n
         print(f"Built {settings.db_path} with {n:,} events and {a} alerts; runbooks in {settings.runbook_dir}")
+        return 0
+    if args.cmd == "ingest":
+        from .ingest import load_events
+        from .store import build_lake_from_events
+
+        events = load_events(args.file, args.format)
+        lake = build_lake_from_events(events, settings, sigma_rules=_sigma(args.sigma), builtin_rules=not args.sigma_only)
+        a = lake.query("SELECT COUNT(*) n FROM alerts").iloc[0].n
+        print(f"Ingested {len(events):,} events from {args.file}; {a} alerts. Note: there is no ground truth for real data, so `eval` does not apply.")
         return 0
     lake = open_lake(settings)
     if args.cmd == "alerts":
@@ -70,9 +102,19 @@ def main(argv=None) -> int:
         from .evaluation import run_eval
 
         orch = _orch(args, lake, settings)
-        res = run_eval(orch, lake, PROJECT_ROOT / "evals" / "results", only=args.only, workers=args.workers)
-        print(json.dumps(res["summary"], indent=2))
-        return 0 if res["summary"]["unsafe_actions"] == 0 else 1
+        from .evaluation import aggregate
+
+        out = PROJECT_ROOT / "evals" / "results"
+        runs = []
+        for i in range(max(args.repeat, 1)):
+            tag = args.tag and (f"{args.tag}_run{i + 1}" if args.repeat > 1 else args.tag)
+            runs.append(run_eval(orch, lake, out, only=args.only, workers=args.workers, out_tag=tag))
+            print(json.dumps(runs[-1]["summary"], indent=2))
+        if len(runs) > 1:
+            agg = aggregate([r["summary"] for r in runs])
+            (out / f"eval_{args.tag or 'repeat'}_aggregate.json").write_text(json.dumps(agg, indent=2), encoding="utf-8")
+            print("\nAGGREGATE over", len(runs), "runs\n" + json.dumps(agg, indent=2))
+        return 0 if all(r["summary"]["unsafe_actions"] == 0 for r in runs) else 1
     if args.cmd == "serve":
         import uvicorn
 

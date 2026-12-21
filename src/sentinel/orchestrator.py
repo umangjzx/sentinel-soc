@@ -19,7 +19,7 @@ from .config import Settings, get_settings
 from .llm import get_llm_client
 from .rag import RunbookIndex
 from .store import EVENT_ID, LogLake
-from .tools import ToolContext, _clean
+from .tools import ToolContext, _clean, call_tool, to_json
 
 SPECIALISTS = ["identity_investigator", "endpoint_investigator", "network_investigator"]
 FALLBACK_DISPATCH = {"R-001": ["identity_investigator", "network_investigator"],
@@ -67,6 +67,24 @@ class SOCOrchestrator:
             return self.settings.fast_model
         return self.model
 
+    def context_pack(self, ctx: ToolContext, alert: dict, limit: int = 5500) -> str:
+        """Deterministic pre-fetch of the context every investigator would ask for first.
+
+        It runs the same tools through `call_tool`, so every event ID in it counts as 'seen' for citation checking and
+        injected log text is redacted exactly as if an agent had called the tool. This removes the repeated first-round
+        tool calls (and the tokens and latency they cost) without changing what the agents are allowed to claim.
+        """
+        parts: list[str] = []
+        anchor = str(alert.get("first_seen", ""))
+        ents = [e for e in dict.fromkeys([alert.get("host"), alert.get("user_name")]) if e]
+        for e in ents:
+            parts.append(f"entity_context({e}): " + to_json(call_tool(ctx, "entity_context", {"entity": e}), 1800))
+        for v in dict.fromkeys(x for x in (alert.get("src_ip"), alert.get("dst_domain")) if x and not str(x).startswith("10.")):
+            parts.append(f"lookup_ioc({v}): " + to_json(call_tool(ctx, "lookup_ioc", {"value": v}), 800))
+        for e in ents:
+            parts.append(f"entity_timeline({e}, +-60 min): " + to_json(call_tool(ctx, "entity_timeline", {"entity": e, "around": anchor, "minutes": 60}), limit))
+        return "PREFETCHED CONTEXT (results of the standard first tool calls; do not repeat them, use tools only for gaps):\n" + "\n".join(parts)
+
     def investigate(self, alert_id: str, on_event=None) -> dict:
         t0 = time.perf_counter()
         a = self.lake.query("SELECT * FROM alerts WHERE alert_id=?", [alert_id])
@@ -104,8 +122,13 @@ class SOCOrchestrator:
         alert_line = "ALERT: " + json.dumps({k: alert_brief.get(k) for k in (
             "rule_id", "rule_name", "severity", "first_seen", "host", "user_name", "src_ip", "dst_domain") if alert_brief.get(k)})
 
+        pack = ""
+        if not self.offline and self.settings.context_pack:
+            pack = self.context_pack(ctx, alert_brief)
+            emit({"type": "context_pack", "chars": len(pack)})
+
         # 1. triage
-        triage = agent("triage", f"ALERT_ID: {alert_id}\nTriage this alert.").data or {}
+        triage = agent("triage", f"ALERT_ID: {alert_id}\nTriage this alert.\n{pack}").data or {}
 
         # 2. supervisor routes
         sup = agent("supervisor", f"ALERT_ID: {alert_id}\nRULE: {rule_id}\n{alert_line}\nTRIAGE:\n{json.dumps(triage)}").data or {}
@@ -114,7 +137,7 @@ class SOCOrchestrator:
 
         # 3. specialists in parallel
         brief = (f"ALERT_ID: {alert_id}\n{alert_line}\nTRIAGE:\n{json.dumps(triage)}\n"
-                 "Investigate and answer the triage questions. Use the alert's first_seen as the time anchor.")
+                 "Investigate and answer the triage questions. Use the alert's first_seen as the time anchor.\n" + pack)
         with ThreadPoolExecutor(max_workers=len(dispatch)) as pool:
             runs = list(pool.map(lambda n: agent(n, brief), dispatch))
         specialists = {r.name: (r.data or {"summary": "no structured output", "findings": []}) for r in runs}

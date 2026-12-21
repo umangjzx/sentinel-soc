@@ -13,6 +13,9 @@ RULES = {
     "R-006": ("Port scan: one source touched many host/port pairs", "medium", "T1046"),
     "R-007": ("Credential dumping tool or LSASS access", "high", "T1003.001"),
     "R-008": ("Repeated DNS lookups of a known malicious domain", "high", "T1071.001"),
+    "R-009": ("Download via certutil or bitsadmin", "high", "T1105"),
+    "R-010": ("Scheduled task created from the command line", "medium", "T1053.005"),
+    "R-011": ("RDP logon to a server", "medium", "T1021.001"),
 }
 
 SQL = {
@@ -40,20 +43,32 @@ SQL = {
 "R-008": """SELECT MIN(e.ts), e.host, e.user_name, e.src_ip, e.dst_domain, COUNT(*), list(e.event_id ORDER BY e.ts)[1:3] FROM events e
         JOIN threat_intel t ON t.indicator=e.dst_domain AND t.category='malware-c2'
         WHERE e.source='dns' GROUP BY e.host, e.user_name, e.src_ip, e.dst_domain HAVING COUNT(*)>=10""",
+"R-009": """SELECT MIN(ts), host, user_name, src_ip, NULL, COUNT(*), list(event_id ORDER BY ts)[1:3] FROM events
+        WHERE source='edr' AND (cmdline ILIKE '%certutil%urlcache%' OR cmdline ILIKE '%bitsadmin%/transfer%') GROUP BY host, user_name, src_ip""",
+"R-010": """SELECT MIN(ts), host, user_name, src_ip, NULL, COUNT(*), list(event_id ORDER BY ts)[1:3] FROM events
+        WHERE source='edr' AND cmdline ILIKE '%schtasks%/create%' GROUP BY host, user_name, src_ip""",
+"R-011": """SELECT MIN(ts), host, user_name, src_ip, NULL, COUNT(*), list(event_id ORDER BY ts)[1:3] FROM events
+        WHERE action='rdp_logon' AND outcome='success' GROUP BY host, user_name, src_ip""",
 }
 
 
-def run_detections(lake) -> pd.DataFrame:
+def run_detections(lake, sigma_rules=None, builtin: bool = True) -> pd.DataFrame:
+    """Run the built-in SQL rules plus any imported Sigma rules (`sentinel.sigma.SigmaRule`)."""
+    rules, sqls = (dict(RULES), dict(SQL)) if builtin else ({}, {})
+    for sr in sigma_rules or []:
+        rules[sr.rule_id], sqls[sr.rule_id] = (sr.title, sr.severity, sr.mitre), sr.sql()
     out = []
-    for rid, sql in SQL.items():
+    for rid, sql in sqls.items():
         df = lake.query(sql)
         for r in df.itertuples(index=False):
-            name, sev, mitre = RULES[rid]
+            name, sev, mitre = rules[rid]
             first, host, user, ip, dom, n, ev = r
             out.append(dict(rule_id=rid, rule_name=name, severity=sev, mitre=mitre, first_seen=first, host=host,
                             user_name=user, src_ip=ip, dst_domain=dom, event_count=int(n),
                             seed_event_ids=",".join(ev) if ev is not None else "",
                             summary=f"{name}: {int(n)} matching events"))
+    if not out:
+        return pd.DataFrame(columns=["alert_id", "rule_id", "rule_name", "severity", "mitre", "first_seen", "host", "user_name", "src_ip", "dst_domain", "event_count", "seed_event_ids", "summary"])
     df = pd.DataFrame(out).sort_values("first_seen").reset_index(drop=True)
     df.insert(0, "alert_id", [f"ALR-{i:04d}" for i in range(1, len(df) + 1)])
     return df

@@ -38,6 +38,7 @@ class Settings:
     llm_model: str = field(default_factory=lambda: _env("LLM_MODEL", "gpt-4.1-mini"))
     fast_model: str = field(default_factory=lambda: _env("SENTINEL_FAST_MODEL"))
     offline: bool = field(default_factory=lambda: _env("SENTINEL_OFFLINE", "0") == "1")
+    context_pack: bool = field(default_factory=lambda: _env("SENTINEL_CONTEXT_PACK", "1") == "1")
     agent_max_steps: int = field(default_factory=lambda: int(_env("AGENT_MAX_STEPS", "8")))
     db_path: Path = field(default_factory=lambda: Path(_env("SENTINEL_DB", str(PROJECT_ROOT / "data" / "lake.duckdb"))))
     runbook_dir: Path = field(default_factory=lambda: Path(_env("SENTINEL_RUNBOOKS", str(PROJECT_ROOT / "data" / "runbooks"))))

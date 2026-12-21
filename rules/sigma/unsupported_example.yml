@@ -1,0 +1,7 @@
+title: Aggregation rule (shows how unsupported rules are reported)
+id: 3f1c7a52-0b0d-4a6e-9f10-aa0000000004
+level: low
+detection:
+    selection:
+        Image|endswith: '\net.exe'
+    condition: selection | count() by Computer > 5

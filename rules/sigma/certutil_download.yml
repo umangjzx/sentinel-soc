@@ -1,0 +1,18 @@
+title: Download via certutil or bitsadmin
+id: 3f1c7a52-0b0d-4a6e-9f10-aa0000000001
+status: experimental
+description: certutil -urlcache and bitsadmin /transfer are common living-off-the-land download methods.
+tags:
+    - attack.command_and_control
+    - attack.t1105
+level: high
+detection:
+    selection_certutil:
+        Image|endswith: '\certutil.exe'
+        CommandLine|contains|all:
+            - 'urlcache'
+            - 'http'
+    selection_bits:
+        Image|endswith: '\bitsadmin.exe'
+        CommandLine|contains: '/transfer'
+    condition: selection_certutil or selection_bits

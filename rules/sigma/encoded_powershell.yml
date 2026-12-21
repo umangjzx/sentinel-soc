@@ -1,0 +1,13 @@
+title: Encoded PowerShell command line
+id: 3f1c7a52-0b0d-4a6e-9f10-aa0000000003
+tags:
+    - attack.t1059.001
+level: medium
+detection:
+    selection:
+        Image|endswith: '\powershell.exe'
+        CommandLine|contains:
+            - ' -enc '
+            - ' -e '
+            - '-EncodedCommand'
+    condition: selection

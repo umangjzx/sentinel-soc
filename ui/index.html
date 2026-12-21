@@ -211,7 +211,10 @@ document.addEventListener('keydown',e=>{if(/INPUT|SELECT|TEXTAREA/.test(e.target
  const ids=state.alerts.map(a=>a.alert_id),i=ids.indexOf(state.sel);
  if(e.key==='j')select(ids[Math.min(i+1,ids.length-1)]);else if(e.key==='k')select(ids[Math.max(i-1,0)]);
  else if(e.key==='i'&&state.sel)investigate(state.sel);else if(e.key>='1'&&e.key<='6'){state.tab=TABS[+e.key-1];renderCase()}});
-drawGraph();renderTabs();loadStatus();loadAlerts();
+drawGraph();renderTabs();loadStatus();
+// deep link: index.html#ALR-0009&tab=4 opens that alert (and tab 1-6) directly
+loadAlerts().then(async()=>{const [id,...rest]=location.hash.slice(1).split('&');
+ if(/^ALR-\d+$/.test(id)&&state.alerts.some(a=>a.alert_id===id)){await select(id);const t=rest.find(x=>x.startsWith('tab='));if(t){const n=+t.slice(4);if(n>=1&&n<=6){state.tab=TABS[n-1];renderCase()}}}});
 </script>
 </body>
 </html>
