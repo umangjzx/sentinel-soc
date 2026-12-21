@@ -19,4 +19,4 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: docker build -t sentinel-soc .
-      - run: docker run -d --name s -p 8000:8000 sentinel-soc && sleep 6 && curl -fsS localhost:8000/healthz && curl -fsS localhost:8000/api/status
+      - run: docker run -d --name sentinel -p 8000:8000 sentinel-soc && sleep 6 && curl -fsS localhost:8000/healthz && curl -fsS localhost:8000/api/status
