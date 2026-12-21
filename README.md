@@ -1,7 +1,7 @@
 # 🛡️ Sentinel: a multi-agent AI SOC analyst
 
 [![CI](https://github.com/umangjzx/sentinel-soc/actions/workflows/ci.yml/badge.svg)](https://github.com/umangjzx/sentinel-soc/actions/workflows/ci.yml)
-![python](https://img.shields.io/badge/python-3.10%2B-blue) ![tests](https://img.shields.io/badge/tests-60%20passing-brightgreen) ![license](https://img.shields.io/badge/data-100%25%20synthetic-lightgrey)
+![python](https://img.shields.io/badge/python-3.10%2B-blue) ![tests](https://img.shields.io/badge/tests-60%20passing-brightgreen) ![license](https://img.shields.io/badge/license-MIT-green) ![data](https://img.shields.io/badge/data-100%25%20synthetic-lightgrey)
 
 ![Sentinel dashboard: the agent graph, live trace and a Claude-verified ransomware verdict](docs/dashboard-verdict.png)
 
@@ -187,6 +187,29 @@ pytest                             # 60 tests
 docker compose up --build          # container with the lake baked in (set SENTINEL_API_TOKEN to require auth)
 ```
 
+Or pull the prebuilt image (built by CI on every push to `main`) and open http://127.0.0.1:8000:
+
+```powershell
+docker run --rm -p 8000:8000 ghcr.io/umangjzx/sentinel-soc:latest
+```
+
+### Settings
+
+All settings are environment variables (or a `.env` file; `SENTINEL_ENV_FILE` points at another one). Nothing calls an LLM unless you configure one.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `LLM_PROVIDER` | `openai` | `openai`, `anthropic`, `azure` or `databricks` |
+| `LLM_API_KEY` | none | API key (for `anthropic`, `ANTHROPIC_API_KEY` is also read). `OPENAI_API_KEY` is deliberately ignored |
+| `LLM_BASE_URL` | provider default | override the endpoint |
+| `LLM_MODEL` | `gpt-4.1-mini` | model for every agent (and for the judgement agents when a fast model is set) |
+| `SENTINEL_FAST_MODEL` | empty | cheaper model for triage, supervisor, investigators and reporter |
+| `SENTINEL_OFFLINE` | `0` | `1` forces the deterministic offline analyst |
+| `SENTINEL_CONTEXT_PACK` | `1` | pre-fetch the standard first tool calls once per case (LLM mode) |
+| `AGENT_MAX_STEPS` | `8` | tool-call rounds allowed per agent |
+| `SENTINEL_DB` / `SENTINEL_RUNBOOKS` | `data/lake.duckdb`, `data/runbooks` | where the lake and runbooks live |
+| `SENTINEL_API_TOKEN` | empty | if set, every mutating API call needs `Authorization: Bearer <token>` |
+
 Use a real LLM (any OpenAI-compatible API) by copying `.env.example` to `.env`:
 `LLM_PROVIDER=openai|anthropic|azure|databricks`, `LLM_API_KEY` (or `ANTHROPIC_API_KEY` for `anthropic`), `LLM_MODEL`, and
 optionally `SENTINEL_FAST_MODEL` (cheaper model for triage/investigators). LLM use is always opt-in. Claude example:
@@ -194,6 +217,24 @@ optionally `SENTINEL_FAST_MODEL` (cheaper model for triage/investigators). LLM u
 
 The dashboard shows the agent graph lighting up live (Server-Sent Events), the tool-call trace, findings with
 event-ID chips, the evidence timeline, and the human approval queue.
+
+| Findings, including a caught prompt-injection attempt | Human approval queue with role-gated Approve / Reject |
+|---|---|
+| ![Findings tab](docs/dashboard-findings.png) | ![Actions tab](docs/dashboard-actions.png) |
+
+## Limitations (read these before trusting any number above)
+
+- **Simulated data only.** The attacks, detections and ground truth were all written by the same author. Results show the design works on this world, not on real telemetry. Ingest for real Sysmon/CSV exists but is only tested on small hand-written samples.
+- **Small evaluations.** 10 fixed alerts and a 48-alert randomised world. Claude was run once on the fixed set, and the prompt was changed after seeing a failure on it, so those numbers are not a clean benchmark. LLM results vary run to run and no multi-run variance has been measured yet.
+- **The offline analyst is a baseline.** Its rules were written knowing the original scenarios, so its scores do not show it generalises.
+- **Cost and speed with an LLM.** About 95 s and 225k tokens per alert on Claude Sonnet + Haiku in the measured run. The context pack should reduce this but its saving is not yet measured.
+- **Injection screening is a regex list.** It is a screen, not a guarantee; the response policy and human approval are the real safeguards.
+- **No real integrations.** No SIEM, EDR or ticketing connection. "Approve" records a decision and executes nothing.
+- **Sigma support is a subset.** Aggregations, `near` and keyword lists are skipped with a reason.
+
+## License
+
+MIT, see [LICENSE](LICENSE). All data in this repository is synthetic.
 
 ## Layout
 `sim.py` world + ground truth · `scenarios.py` randomised scenario generator · `sigma.py` Sigma import · `ingest.py` real-log loader · `incidents.py` + `mitre.py` correlation and kill chain · `audit.py` hash chain · `metrics.py` · `detection.py` Sigma-style SQL rules · `tools.py` agent tools ·
